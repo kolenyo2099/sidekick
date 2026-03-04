@@ -213,6 +213,14 @@ const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'take_screenshot',
+      description: 'Capture a screenshot of the current browser tab and send it to the model for visual analysis. Use this to understand page layout, read visual content, analyze images, or verify what is rendered. Only works with vision-capable models.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'dom_outline',
       description: 'Get a compact structural skeleton of the page or a DOM subtree — tags, IDs, classes, aria labels, truncated text (leaf nodes only), depth-limited. Use this FIRST on any HTML exploration task to map the page structure before querying specific elements. Much smaller than raw HTML.',
       parameters: {
@@ -1032,6 +1040,8 @@ async function runAgentLoop() {
     }
 
     if (result.type === 'tool_calls') {
+      let pendingScreenshotDataUrl = null; // set when take_screenshot runs; injected as vision message after tool results
+
       // Ensure every tool call has a stable ID (some models omit them)
       const toolCalls = result.toolCalls.map((tc, idx) => ({
         ...tc,
@@ -1147,6 +1157,19 @@ async function runAgentLoop() {
                 }
               }
             }
+          } else if (tc.function.name === 'take_screenshot') {
+            const shotResult = await sendMessage({
+              type: 'TOOL_EXEC',
+              tool: 'take_screenshot',
+              args: {},
+              tabId: activeTabId,
+            });
+            if (shotResult && shotResult.error) {
+              toolResult = { error: shotResult.error };
+            } else {
+              pendingScreenshotDataUrl = shotResult.dataUrl;
+              toolResult = { ok: true, message: 'Screenshot captured and sent for visual analysis.' };
+            }
           } else {
             toolResult = await sendMessage({
               type: 'TOOL_EXEC',
@@ -1161,6 +1184,15 @@ async function runAgentLoop() {
         }
 
         updateToolResultUI(resultEl, toolResult);
+
+        // Show screenshot thumbnail inline in the tool call UI
+        if (tc.function.name === 'take_screenshot' && pendingScreenshotDataUrl) {
+          const img = document.createElement('img');
+          img.src = pendingScreenshotDataUrl;
+          img.style.cssText = 'max-width:100%;border-radius:4px;display:block;margin-top:6px';
+          resultEl.appendChild(img);
+          scrollToBottom();
+        }
 
         const TOOL_RESULT_LIMIT = 3000; // chars stored in conversation to avoid context overflow
         const rawContent = (toolResult && toolResult.error)
@@ -1178,6 +1210,18 @@ async function runAgentLoop() {
           content: resultContent,
         });
       }
+      // If a screenshot was taken, inject it as a vision message so the model can see it
+      if (pendingScreenshotDataUrl) {
+        conversation.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: '[Screenshot of the current browser tab — analyze the visual content to answer the question]' },
+            { type: 'image_url', image_url: { url: pendingScreenshotDataUrl } },
+          ],
+        });
+        pendingScreenshotDataUrl = null;
+      }
+
       // Continue loop for next model turn
     }
   }
@@ -1204,6 +1248,7 @@ Never load raw data into the conversation to process it. Use tools as a pipeline
 
 **Page Interaction:**
 - read_current_page — Read the active tab's text content
+- take_screenshot() — Capture a screenshot of the current tab for visual analysis (vision models only)
 - fetch_url(url) — Fetch text from any URL without navigating away
 - click_element(selector) — Click a DOM element by CSS selector
 - fill_form(selector, value) — Type into an input field

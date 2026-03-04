@@ -495,8 +495,8 @@ async function toolScrollPage(direction, amount, tabId) {
 async function toolTakeScreenshot(tabId) {
   try {
     const tab = await chrome.tabs.get(tabId);
-    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-    return { ok: true, dataUrl, note: 'Base64 PNG screenshot — only interpretable by multimodal models.' };
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 80 });
+    return { ok: true, dataUrl };
   } catch (e) {
     return { error: e.message };
   }
