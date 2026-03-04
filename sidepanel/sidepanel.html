@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LMStudio Sidebar</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Fira+Code:wght@400;500&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+
+<body>
+
+  <!-- Header -->
+  <header class="header">
+    <div class="header-left">
+      <div class="status-dot" id="statusDot"></div>
+      <span class="model-label" id="modelLabel">connecting…</span>
+    </div>
+    <div class="header-right">
+      <button class="icon-btn" id="agentBtn" title="Enable agent mode (tool use)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="8" r="4" />
+          <path d="M8 8H4a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h1" />
+          <path d="M16 8h4a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-1" />
+          <path d="M9 16l-2 5" />
+          <path d="M15 16l2 5" />
+          <path d="M9 16h6" />
+          <circle cx="9" cy="8" r="1" fill="currentColor" stroke="none" />
+          <circle cx="15" cy="8" r="1" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+      <button class="icon-btn" id="readPageBtn" title="Read page content">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14,2 14,8 20,8" />
+          <line x1="16" y1="13" x2="8" y2="13" />
+          <line x1="16" y1="17" x2="8" y2="17" />
+          <polyline points="10,9 9,9 8,9" />
+        </svg>
+      </button>
+      <button class="icon-btn" id="historyBtn" title="Conversation history">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </svg>
+      </button>
+      <button class="icon-btn" id="clearBtn" title="New conversation">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      </button>
+      <button class="icon-btn" id="settingsBtn" title="Settings">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path
+            d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Settings panel (hidden by default) -->
+  <div class="settings-panel" id="settingsPanel">
+    <div class="settings-inner">
+      <h3 class="settings-title">Configuration</h3>
+
+      <label class="field-label">LM Studio API URL</label>
+      <input type="text" class="field-input" id="apiUrlInput" placeholder="http://localhost:1234/v1" />
+
+      <label class="field-label">Model</label>
+      <div class="model-row">
+        <select class="field-input field-select" id="modelSelect">
+          <option value="">Loading models…</option>
+        </select>
+        <button class="refresh-btn" id="refreshModelsBtn" title="Refresh models">↻</button>
+      </div>
+
+      <label class="field-label">Temperature <span class="field-value" id="tempValue">0.7</span></label>
+      <input type="range" class="field-range" id="tempInput" min="0" max="2" step="0.05" value="0.7" />
+
+      <label class="field-label">Max tokens</label>
+      <input type="number" class="field-input" id="maxTokensInput" placeholder="4096" min="256" max="32768" step="256"
+        value="4096" />
+
+      <label class="field-label">Max page characters</label>
+      <input type="number" class="field-input" id="maxPageCharsInput" placeholder="40000" min="5000" max="500000"
+        step="5000" value="40000" />
+
+      <label class="field-label">System prompt</label>
+      <textarea class="field-input field-textarea" id="systemPromptInput" rows="5"
+        placeholder="You are a helpful assistant…"></textarea>
+
+      <hr style="border:none;border-top:1px solid var(--border);margin:4px 0" />
+
+      <label class="field-label">Python Runtime <span style="font-weight:400;opacity:0.6">(Agent mode)</span></label>
+      <div class="model-row">
+        <span id="pythonStatus" style="flex:1;font-size:12px;color:var(--text-dim)">Not downloaded</span>
+        <button class="btn-ghost" id="pythonLoadBtn" style="padding:5px 10px;font-size:11px">Download</button>
+        <button class="btn-ghost" id="pythonTestBtn" style="padding:5px 10px;font-size:11px;display:none">Test</button>
+      </div>
+
+      <div class="settings-actions">
+        <button class="btn-primary" id="saveSettingsBtn">Save</button>
+        <button class="btn-ghost" id="closeSettingsBtn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- History panel (hidden by default) -->
+  <div class="history-panel" id="historyPanel">
+    <div class="history-inner">
+      <h3 class="history-title">Conversations</h3>
+      <div class="history-list" id="historyList"><!-- dynamic --></div>
+    </div>
+  </div>
+
+  <!-- Page context banner -->
+  <div class="context-banner" id="contextBanner" style="display:none">
+    <div class="context-info">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <polyline points="14,2 14,8 20,8" />
+      </svg>
+      <span class="context-title" id="contextTitle">Page loaded</span>
+    </div>
+    <button class="context-dismiss" id="contextDismiss">✕</button>
+  </div>
+
+  <!-- Messages area -->
+  <main class="messages" id="messages">
+    <div class="empty-state" id="emptyState">
+      <div class="empty-icon">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
+      </div>
+      <p class="empty-label">Ask anything — or press<br /><kbd>Read page</kbd> to load current tab</p>
+    </div>
+  </main>
+
+  <!-- Input area -->
+  <footer class="input-area">
+    <div class="input-wrapper">
+      <textarea class="chat-input" id="chatInput" placeholder="Message…" rows="1"></textarea>
+      <button class="send-btn" id="sendBtn" disabled>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+        </svg>
+      </button>
+    </div>
+  </footer>
+
+  <!-- Hidden sandbox for Python execution via Pyodide -->
+  <iframe id="pythonSandbox" src="python-sandbox.html" style="display:none" sandbox="allow-scripts"></iframe>
+
+  <script src="lib/marked.min.js"></script>
+  <script src="lib/hljs.min.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+
+</html>

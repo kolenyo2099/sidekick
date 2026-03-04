@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <!--
+    This page is listed under manifest "sandbox.pages", giving it its own
+    CSP (defined in manifest content_security_policy.sandbox) which allows
+    loading scripts from cdn.jsdelivr.net. Regular extension pages cannot
+    do this. Communication with the sidebar is via postMessage.
+  -->
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+  <script src="python-sandbox.js"></script>
+</head>
+<body></body>
+</html>
