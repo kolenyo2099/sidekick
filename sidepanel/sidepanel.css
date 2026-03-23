@@ -236,6 +236,50 @@ body {
   margin-top: 4px;
 }
 
+/* ── Advanced settings collapsible ─────────────────────────────────── */
+.advanced-settings {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+.advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.advanced-toggle::-webkit-details-marker { display: none; }
+.advanced-toggle::before {
+  content: '▸';
+  font-size: 9px;
+  transition: transform 0.15s;
+  display: inline-block;
+}
+.advanced-settings[open] .advanced-toggle::before { transform: rotate(90deg); }
+.advanced-toggle:hover { color: var(--text); }
+
+.advanced-inner {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.field-hint {
+  font-size: 10px;
+  color: var(--text-xs);
+  font-weight: 400;
+  opacity: 0.8;
+}
+
 .btn-primary {
   flex: 1;
   padding: 8px;

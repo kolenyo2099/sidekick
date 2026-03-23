@@ -1,9 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "LMStudio Sidebar",
+  "name": "Sidekick",
   "version": "1.0.0",
   "description": "A Claude-for-Chrome style sidebar connected to your local LM Studio instance.",
-
   "permissions": [
     "sidePanel",
     "activeTab",
@@ -15,30 +14,29 @@
     "bookmarks",
     "downloads"
   ],
-
   "host_permissions": [
     "http://localhost/*",
     "http://127.0.0.1/*",
     "<all_urls>"
   ],
-
   "background": {
     "service_worker": "background/service-worker.js",
     "type": "module"
   },
-
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content/content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content/content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
-
   "side_panel": {
     "default_path": "sidepanel/sidepanel.html"
   },
-
   "action": {
     "default_title": "Open LMStudio Sidebar",
     "default_icon": {
@@ -47,22 +45,20 @@
       "128": "icons/icon128.png"
     }
   },
-
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-
   "options_ui": {
     "page": "options/options.html",
     "open_in_tab": false
   },
-
   "sandbox": {
-    "pages": ["sidepanel/python-sandbox.html"]
+    "pages": [
+      "sidepanel/python-sandbox.html"
+    ]
   },
-
   "content_security_policy": {
     "sandbox": "sandbox allow-scripts; script-src 'self' https://cdn.jsdelivr.net 'unsafe-eval' 'wasm-unsafe-eval'; object-src 'self'; connect-src https://cdn.jsdelivr.net https://pypi.org https://files.pythonhosted.org"
   }

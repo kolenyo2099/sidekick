@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LMStudio Sidebar</title>
+  <title>Sidekick</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -92,9 +92,44 @@
       <input type="number" class="field-input" id="maxTokensInput" placeholder="4096" min="256" max="32768" step="256"
         value="4096" />
 
-      <label class="field-label">Max page characters</label>
-      <input type="number" class="field-input" id="maxPageCharsInput" placeholder="40000" min="5000" max="500000"
-        step="5000" value="40000" />
+      <label class="field-label">Context size</label>
+      <select class="field-input field-select" id="contextPresetSelect">
+        <option value="compact">Compact — fast, saves context window</option>
+        <option value="standard" selected>Standard — recommended for most tasks</option>
+        <option value="extended">Extended — reads more of each page</option>
+        <option value="custom">Custom</option>
+      </select>
+
+      <label class="field-label">Agent mode</label>
+      <select class="field-input field-select" id="agentPresetSelect">
+        <option value="focused">Focused — quick tasks (5 steps)</option>
+        <option value="balanced" selected>Balanced — most tasks (12 steps)</option>
+        <option value="thorough">Thorough — deep research (25 steps)</option>
+        <option value="custom">Custom</option>
+      </select>
+
+      <details class="advanced-settings">
+        <summary class="advanced-toggle">Advanced settings</summary>
+        <div class="advanced-inner">
+          <label class="field-label">Max page characters
+            <span class="field-hint">Text fetched from each page</span>
+          </label>
+          <input type="number" class="field-input" id="maxPageCharsInput" placeholder="40000" min="5000" max="500000"
+            step="5000" value="40000" />
+
+          <label class="field-label">Tool result limit (chars)
+            <span class="field-hint">Content per tool response in context</span>
+          </label>
+          <input type="number" class="field-input" id="toolResultLimitInput" placeholder="8000" min="1000" max="50000"
+            step="1000" value="8000" />
+
+          <label class="field-label">Max agent iterations
+            <span class="field-hint">Higher values risk longer loops</span>
+          </label>
+          <input type="number" class="field-input" id="maxAgentIterInput" placeholder="12" min="3" max="50"
+            step="1" value="12" />
+        </div>
+      </details>
 
       <label class="field-label">System prompt</label>
       <textarea class="field-input field-textarea" id="systemPromptInput" rows="5"

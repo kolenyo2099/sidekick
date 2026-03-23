@@ -276,6 +276,19 @@ async function handleToolExec({ tool, args, tabId, maxPageChars }) {
     case 'create_bookmark':
       return await toolCreateBookmark(args.url, args.title);
 
+    // ── Page Intelligence ──────────────────────────────────────────────
+    case 'scan_page':
+      return await toolScanPage(args.query || null, tabId);
+
+    case 'read_section':
+      return await toolReadSection(Number(args.index), tabId);
+
+    case 'read_table':
+      return await toolReadTable(Number(args.index), args.filter || null, tabId);
+
+    case 'search_page':
+      return await toolSearchPage(args.query, Number(args.context_lines) || 2, tabId);
+
     default:
       return { error: `Unknown tool: ${tool}` };
   }
@@ -625,6 +638,282 @@ async function toolQueryDom(selector, limit, tabId) {
       args: [selector, limit],
     });
     return result.result;
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+// ── Page Intelligence Tools ───────────────────────────────────────
+
+async function toolScanPage(query, tabId) {
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (queryStr) => {
+        const SKIP = new Set(['SCRIPT','STYLE','SVG','NOSCRIPT','IFRAME','HEAD']);
+        // Collect headings with O(1) WeakMap lookup
+        const headingEls = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+        const headingMap = new WeakMap();
+        headingEls.forEach((h, i) => headingMap.set(h, i));
+
+        // Single DOM walk: accumulate chars per section; only collect search lines when needed
+        const sectionChars = new Array(headingEls.length).fill(0);
+        let currentSection = -1, totalChars = 0;
+        const searchLines = queryStr ? [] : null;
+        function walk(node) {
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            if (SKIP.has(node.tagName)) return;
+            if (headingMap.has(node)) currentSection = headingMap.get(node);
+          } else if (node.nodeType === Node.TEXT_NODE) {
+            const t = (node.textContent || '').trim();
+            if (t) {
+              totalChars += t.length;
+              if (searchLines) searchLines.push(t);
+              if (currentSection >= 0) sectionChars[currentSection] += t.length;
+            }
+          }
+          for (const child of node.childNodes) walk(child);
+        }
+        walk(document.body);
+
+        // Build tables first so we can derive tableCount without a second query
+        const tables = [...document.querySelectorAll('table')].map((t, i) => {
+          const thEls = [...t.querySelectorAll('thead th,thead td')];
+          const fstEls = thEls.length === 0 ? [...t.querySelectorAll('tr:first-child th')] : [];
+          const headers = (thEls.length > 0 ? thEls : fstEls).map(th => (th.textContent || '').trim().slice(0, 35));
+          const rows = t.querySelectorAll('tbody tr').length || t.querySelectorAll('tr').length;
+          return { index: i, caption: t.querySelector('caption')?.textContent?.trim().slice(0, 60) || null, headers: headers.slice(0, 6), rows };
+        });
+
+        const formCount  = document.querySelectorAll('form').length;
+        const inputCount = document.querySelectorAll('input,textarea,select').length;
+        const linkCount  = document.querySelectorAll('a[href]').length;
+        let pageType = 'generic';
+        if (tables.length >= 3)                               pageType = 'tabular';
+        else if (formCount >= 1 && inputCount >= 4)           pageType = 'form';
+        else if (document.querySelector('article'))           pageType = 'article';
+        else if (document.querySelector('main,[role="main"]')) pageType = 'document';
+
+        const headings = headingEls.map((h, i) => ({
+          index: i, level: parseInt(h.tagName[1]),
+          text: (h.textContent || '').trim().slice(0, 100),
+          chars: sectionChars[i],
+        }));
+
+        const forms = [...document.querySelectorAll('form')].map((f, i) => {
+          const inputs = f.querySelectorAll('input:not([type="hidden"]),textarea,select').length;
+          const legend = (f.querySelector('legend')?.textContent || f.querySelector('h1,h2,h3,h4')?.textContent || '').trim().slice(0, 60);
+          return { index: i, legend: legend || null, inputs };
+        });
+
+        // Optional text search (searchLines already collected during walk)
+        let matches = null;
+        if (queryStr && queryStr.trim() && searchLines) {
+          const ql = queryStr.toLowerCase();
+          const lines = searchLines.filter(l => l.length > 15);
+          matches = [];
+          const CTX = 2;
+          for (let i = 0; i < lines.length && matches.length < 5; i++) {
+            if (!lines[i].toLowerCase().includes(ql)) continue;
+            const excerpt = lines.slice(Math.max(0, i - CTX), Math.min(lines.length - 1, i + CTX) + 1)
+              .join(' ').replace(/\s+/g, ' ').slice(0, 280);
+            matches.push(excerpt);
+          }
+        }
+
+        return {
+          title: document.title, url: window.location.href,
+          pageType, totalChars, tableCount: tables.length,
+          formCount, linkCount, headings, tables, forms, matches, query: queryStr,
+        };
+      },
+      args: [query || null],
+    });
+
+    const r = result.result;
+    if (!r || r.error) return r || { error: 'scan_page failed' };
+
+    let out = 'PAGE SCAN: "' + r.title + '"\n';
+    out += 'URL: ' + r.url + '\n';
+    out += 'Type: ' + r.pageType + ' | ~' + r.totalChars.toLocaleString() + ' chars | '
+         + r.tableCount + ' table' + (r.tableCount !== 1 ? 's' : '') + ' | '
+         + r.formCount  + ' form'  + (r.formCount  !== 1 ? 's' : '') + ' | '
+         + r.linkCount  + ' links\n';
+
+    if (r.headings.length > 0) {
+      out += '\nSECTIONS (' + r.headings.length + ' -- use read_section(index) to fetch):\n';
+      for (const h of r.headings) {
+        const indent  = '  '.repeat(Math.max(0, h.level - 1));
+        const size    = h.chars > 0 ? ' (~' + h.chars.toLocaleString() + ' chars)' : '';
+        out += '  [' + h.index + '] ' + indent + '#'.repeat(h.level) + ' ' + h.text + size + '\n';
+      }
+    }
+    if (r.tables.length > 0) {
+      out += '\nTABLES (use read_table(index) to fetch):\n';
+      for (const t of r.tables) {
+        const caption = t.caption ? ' "' + t.caption + '"' : '';
+        const cols    = t.headers.length > 0 ? ' | Columns: ' + t.headers.join(', ') : '';
+        out += '  [' + t.index + ']' + caption + ' -- ' + t.rows + ' rows' + cols + '\n';
+      }
+    }
+    if (r.forms.length > 0) {
+      out += '\nFORMS:\n';
+      for (const f of r.forms) {
+        const legend = f.legend ? ' "' + f.legend + '"' : '';
+        out += '  [' + f.index + ']' + legend + ' -- ' + f.inputs + ' input fields\n';
+      }
+    }
+    if (r.matches !== null) {
+      if (r.matches.length > 0) {
+        out += '\nSEARCH for "' + r.query + '":\n';
+        r.matches.forEach((m, i) => { out += '  [' + (i + 1) + '] ...' + m + '...\n'; });
+      } else {
+        out += '\nSEARCH for "' + r.query + '": no matches found\n';
+      }
+    }
+    return out.trim();
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+async function toolReadSection(index, tabId) {
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (idx, maxChars) => {
+        const headingEls = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+        if (isNaN(idx) || idx < 0 || idx >= headingEls.length) {
+          return { error: 'Section index ' + idx + ' out of range (0-' + (headingEls.length - 1) + ')' };
+        }
+        const targetH     = headingEls[idx];
+        const targetLevel = parseInt(targetH.tagName[1]);
+        const title       = (targetH.textContent || '').trim();
+        const SKIP = new Set(['SCRIPT','STYLE','SVG','NOSCRIPT','IFRAME','HEAD','NAV','FOOTER','HEADER']);
+        let recording = false, stop = false;
+        const parts = [];
+
+        function walk(node) {
+          if (stop) return;
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            if (SKIP.has(node.tagName)) return;
+            if (node === targetH) { recording = true; return; }
+            if (recording && /^H[1-6]$/.test(node.tagName) && parseInt(node.tagName[1]) <= targetLevel) { stop = true; return; }
+          } else if (node.nodeType === Node.TEXT_NODE && recording) {
+            const t = (node.textContent || '').trim();
+            if (t) parts.push(t);
+          }
+          for (const child of node.childNodes) { if (stop) break; walk(child); }
+        }
+        walk(document.body);
+
+        const raw = parts.join('\n').replace(/\n{3,}/g, '\n\n');
+        return { index: idx, title, level: targetLevel, content: raw.slice(0, maxChars), chars: raw.length, truncated: raw.length > maxChars };
+      },
+      args: [index, 12000],
+    });
+
+    const r = result.result;
+    if (!r || r.error) return r || { error: 'read_section failed' };
+    let out = 'Section [' + r.index + ']: ' + '#'.repeat(r.level) + ' ' + r.title + '\n\n' + r.content;
+    if (r.truncated) out += '\n\n[Truncated -- ' + r.chars.toLocaleString() + ' chars total. Use search_page() to find specific content within this section.]';
+    return out;
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+async function toolReadTable(index, filter, tabId) {
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (idx, filterStr) => {
+        const tables = [...document.querySelectorAll('table')];
+        if (isNaN(idx) || idx < 0 || idx >= tables.length) {
+          return { error: 'Table index ' + idx + ' out of range (0-' + (tables.length - 1) + ')' };
+        }
+        const table   = tables[idx];
+        const caption = table.querySelector('caption')?.textContent?.trim() || null;
+        // Headers: prefer thead, fall back to first-row <th> elements
+        let headers = [...table.querySelectorAll('thead th,thead td')].map(c => (c.textContent || '').trim());
+        if (headers.length === 0) headers = [...table.querySelectorAll('tr:first-child th')].map(c => (c.textContent || '').trim());
+        // Body rows
+        let rowEls = [...table.querySelectorAll('tbody tr')];
+        if (rowEls.length === 0) { rowEls = [...table.querySelectorAll('tr')]; if (headers.length > 0) rowEls = rowEls.slice(1); }
+        const rows = rowEls
+          .map(row => [...row.querySelectorAll('td,th')].map(cell => (cell.textContent || '').trim()))
+          .filter(row => row.some(c => c.length > 0));
+        // Optional row filter
+        const filtered = filterStr && filterStr.trim()
+          ? rows.filter(row => row.some(c => c.toLowerCase().includes(filterStr.toLowerCase())))
+          : rows;
+        return { caption, headers, rows: filtered, totalRows: rows.length, filteredRows: filtered.length };
+      },
+      args: [index, filter || null],
+    });
+
+    const r = result.result;
+    if (!r || r.error) return r || { error: 'read_table failed' };
+    if (r.rows.length === 0) return 'Table [' + index + ']: empty' + (filter ? ' (no rows match "' + filter + '")' : '');
+
+    const allRows  = r.headers.length > 0 ? [r.headers, ...r.rows] : r.rows;
+    // Use reduce to avoid Math.max(...spread) stack overflow on large tables
+    const colCount = allRows.reduce((max, row) => Math.max(max, row.length), 0);
+    const colWidths = Array.from({ length: colCount }, (_, ci) => {
+      let w = 3;
+      for (const row of allRows) w = Math.max(w, (row[ci] || '').length);
+      return Math.min(40, w);
+    });
+    const fmtRow = (row) =>
+      '| ' + Array.from({ length: colCount }, (_, i) => (row[i] || '').slice(0, 40).padEnd(colWidths[i])).join(' | ') + ' |';
+    const separator = '|-' + colWidths.map(w => '-'.repeat(w)).join('-|-') + '-|';
+
+    let out = r.caption ? 'Table [' + index + ']: "' + r.caption + '"\n' : 'Table [' + index + ']\n';
+    out += filter ? 'Filter: "' + filter + '" -- ' + r.filteredRows + ' of ' + r.totalRows + ' rows match\n\n' : r.totalRows + ' rows\n\n';
+    if (r.headers.length > 0) out += fmtRow(r.headers) + '\n' + separator + '\n';
+    r.rows.forEach(row => { out += fmtRow(row) + '\n'; });
+    return out.trim();
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+async function toolSearchPage(query, contextLines, tabId) {
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (q, ctx) => {
+        if (!q || !q.trim()) return { error: 'query is required' };
+        const SKIP = new Set(['SCRIPT','STYLE','SVG','NOSCRIPT','IFRAME','HEAD','NAV','FOOTER','HEADER']);
+        const root = document.querySelector('main,article,[role="main"]') || document.body;
+        const parts = [];
+        function walk(node) {
+          if (node.nodeType === Node.ELEMENT_NODE && SKIP.has(node.tagName)) return;
+          if (node.nodeType === Node.TEXT_NODE) { const t = (node.textContent || '').trim(); if (t) parts.push(t); }
+          for (const child of node.childNodes) walk(child);
+        }
+        walk(root);
+        // flatMap avoids the join→split round-trip on large page text
+        const lines = parts.flatMap(p => p.split('\n')).map(l => l.trim()).filter(l => l.length > 10);
+        const ql = q.toLowerCase();
+        const matches = [], seen = new Set();
+        for (let i = 0; i < lines.length && matches.length < 8; i++) {
+          if (!lines[i].toLowerCase().includes(ql) || seen.has(lines[i])) continue;
+          seen.add(lines[i]);
+          const excerpt = lines.slice(Math.max(0, i - ctx), Math.min(lines.length - 1, i + ctx) + 1).join('\n').slice(0, 400);
+          matches.push({ matchLine: lines[i].slice(0, 200), excerpt });
+        }
+        return { query: q, totalLines: lines.length, matchCount: matches.length, matches };
+      },
+      args: [query, contextLines || 2],
+    });
+
+    const r = result.result;
+    if (!r || r.error) return r || { error: 'search_page failed' };
+    if (r.matchCount === 0) return 'No matches found for "' + r.query + '" (' + r.totalLines + ' lines searched).';
+    let out = 'Found ' + r.matchCount + ' match' + (r.matchCount !== 1 ? 'es' : '') + ' for "' + r.query + '":\n\n';
+    r.matches.forEach((m, i) => { out += '--- Match ' + (i + 1) + ' ---\n' + m.excerpt + '\n\n'; });
+    return out.trim();
   } catch (e) {
     return { error: e.message };
   }

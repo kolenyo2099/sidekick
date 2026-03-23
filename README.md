@@ -1,4 +1,4 @@
-# LMStudio Sidebar — Chrome Extension
+# Sidekick — Chrome Extension
 
 A Claude-for-Chrome style browser sidebar that connects to your local [LM Studio](https://lmstudio.ai) instance. Fully private — no data leaves your machine.
 

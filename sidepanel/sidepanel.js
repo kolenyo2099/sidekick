@@ -7,6 +7,8 @@ const DEFAULT_SETTINGS = {
   temperature: 0.7,
   maxTokens: 4096,
   maxPageChars: 40000,
+  toolResultLimit: 8000,  // chars per tool result stored in conversation (was hardcoded 3000)
+  maxAgentIter: 12,       // max agent loop iterations (was hardcoded 10)
   model: '',
 };
 
@@ -65,6 +67,66 @@ const TOOL_DEFINITIONS = [
       parameters: { type: 'object', properties: {}, required: [] },
     },
   },
+
+  // ── Page Intelligence ─────────────────────────────────────────────
+  {
+    type: 'function',
+    function: {
+      name: 'scan_page',
+      description: 'Page intelligence report: returns page type, all headings/sections with indices and sizes, tables with column headers, forms with field counts, and total link count. Optionally pass a query to also get matching text passages. Call this FIRST for any page-based task — one call maps the entire page at low token cost.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional search query — if provided, matching text passages are included in the report.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_section',
+      description: 'Fetch the full text of a specific page section by its index from scan_page output. Much more token-efficient than reading the whole page when only one section is needed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          index: { type: 'number', description: 'Section index from scan_page output (0-based)' },
+        },
+        required: ['index'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_table',
+      description: 'Fetch a specific table by its index from scan_page output, formatted as a readable markdown table. Optionally filter rows by a keyword.',
+      parameters: {
+        type: 'object',
+        properties: {
+          index: { type: 'number', description: 'Table index from scan_page output (0-based)' },
+          filter: { type: 'string', description: 'Optional keyword — only rows where any cell contains this string (case-insensitive) are returned.' },
+        },
+        required: ['index'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_page',
+      description: 'Search the page text for a query and return matching passages with surrounding context lines. Use when you know what to look for and want targeted results instead of reading a full section.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Text to search for (case-insensitive)' },
+          context_lines: { type: 'number', description: 'Lines of surrounding context per match (default: 2)' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+
   {
     type: 'function',
     function: {
@@ -422,6 +484,18 @@ window.addEventListener('message', (e) => {
   } else if (e.data.type === 'PYTHON_RESULT' || e.data.type === 'INSTALL_RESULT') {
     const cb = _pythonCallbacks[e.data.id];
     if (cb) { delete _pythonCallbacks[e.data.id]; cb(e.data.result); }
+  } else if (e.data.type === 'LLM_QUERY') {
+    // Python code called llm_query() — make a minimal sub-call to LM Studio
+    // and return the result. This runs outside the main conversation history.
+    const { id, text, question } = e.data;
+    const sandbox = document.getElementById('pythonSandbox');
+    llmQueryForPython(text, question)
+      .then(result => sandbox.contentWindow.postMessage(
+        { type: 'LLM_QUERY_RESULT', id, result }, '*'
+      ))
+      .catch(err => sandbox.contentWindow.postMessage(
+        { type: 'LLM_QUERY_RESULT', id, error: err.message }, '*'
+      ));
   }
 });
 
@@ -532,6 +606,28 @@ async function executePython(code, data) {
   });
 }
 
+// ── llm_query sub-call ─────────────────────────────────────────────
+// Called when Python code inside the sandbox invokes llm_query(text, question).
+// Makes a minimal, stateless API call — no conversation history, no tools.
+// Returns the model's answer as a plain string.
+async function llmQueryForPython(text, question) {
+  const prompt = `${question}\n\n---\n\n${text}`;
+  const response = await fetch(`${settings.apiUrl}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: settings.model,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: settings.temperature,
+      max_tokens: 1024,
+      stream: false,
+    }),
+  });
+  if (!response.ok) throw new Error(`API error ${response.status}`);
+  const json = await response.json();
+  return json.choices?.[0]?.message?.content || '(no response)';
+}
+
 // ── State ──────────────────────────────────────────────────────────
 let settings = { ...DEFAULT_SETTINGS };
 let conversation = []; // { role, content, tool_calls?, tool_call_id? }[]
@@ -564,6 +660,10 @@ const tempInput = document.getElementById('tempInput');
 const tempValue = document.getElementById('tempValue');
 const maxTokensInput = document.getElementById('maxTokensInput');
 const maxPageCharsInput = document.getElementById('maxPageCharsInput');
+const toolResultLimitInput = document.getElementById('toolResultLimitInput');
+const maxAgentIterInput = document.getElementById('maxAgentIterInput');
+const contextPresetSelect = document.getElementById('contextPresetSelect');
+const agentPresetSelect = document.getElementById('agentPresetSelect');
 const systemPromptInput = document.getElementById('systemPromptInput');
 const saveSettingsBtn = document.getElementById('saveSettingsBtn');
 const closeSettingsBtn = document.getElementById('closeSettingsBtn');
@@ -598,13 +698,39 @@ async function loadSettings() {
   applySettingsToUI();
 }
 
+// ── Preset detection helpers ───────────────────────────────────────
+const CONTEXT_PRESETS = {
+  compact:  { maxPageChars: 20000,  toolResultLimit: 4000  },
+  standard: { maxPageChars: 40000,  toolResultLimit: 8000  },
+  extended: { maxPageChars: 100000, toolResultLimit: 20000 },
+};
+const AGENT_PRESETS = { focused: 5, balanced: 12, thorough: 25 };
+
+function detectContextPreset(maxPageChars, toolResultLimit) {
+  for (const [name, vals] of Object.entries(CONTEXT_PRESETS)) {
+    if (vals.maxPageChars === maxPageChars && vals.toolResultLimit === toolResultLimit) return name;
+  }
+  return 'custom';
+}
+
+function detectAgentPreset(maxAgentIter) {
+  for (const [name, val] of Object.entries(AGENT_PRESETS)) {
+    if (val === maxAgentIter) return name;
+  }
+  return 'custom';
+}
+
 function applySettingsToUI() {
   apiUrlInput.value = settings.apiUrl;
   tempInput.value = settings.temperature;
   tempValue.textContent = settings.temperature;
   maxTokensInput.value = settings.maxTokens;
   maxPageCharsInput.value = settings.maxPageChars;
+  toolResultLimitInput.value = settings.toolResultLimit;
+  maxAgentIterInput.value = settings.maxAgentIter;
   systemPromptInput.value = settings.systemPrompt;
+  contextPresetSelect.value = detectContextPreset(settings.maxPageChars, settings.toolResultLimit);
+  agentPresetSelect.value = detectAgentPreset(settings.maxAgentIter);
 }
 
 // ── Connection & model check ───────────────────────────────────────
@@ -718,6 +844,8 @@ function bindEvents() {
     settings.temperature = parseFloat(tempInput.value);
     settings.maxTokens = parseInt(maxTokensInput.value) || 4096;
     settings.maxPageChars = parseInt(maxPageCharsInput.value) || DEFAULT_SETTINGS.maxPageChars;
+    settings.toolResultLimit = parseInt(toolResultLimitInput.value) || DEFAULT_SETTINGS.toolResultLimit;
+    settings.maxAgentIter = parseInt(maxAgentIterInput.value) || DEFAULT_SETTINGS.maxAgentIter;
     settings.systemPrompt = systemPromptInput.value.trim() || DEFAULT_SETTINGS.systemPrompt;
     settings.model = modelSelect.value;
     currentModel = settings.model;
@@ -740,6 +868,27 @@ function bindEvents() {
   tempInput.addEventListener('input', () => {
     tempValue.textContent = parseFloat(tempInput.value).toFixed(2);
   });
+
+  // Context preset → update advanced fields (programmatic set, won't re-trigger 'input' listeners)
+  contextPresetSelect.addEventListener('change', () => {
+    const vals = CONTEXT_PRESETS[contextPresetSelect.value];
+    if (vals) {
+      maxPageCharsInput.value = vals.maxPageChars;
+      toolResultLimitInput.value = vals.toolResultLimit;
+    }
+  });
+
+  // Agent preset → update advanced field
+  agentPresetSelect.addEventListener('change', () => {
+    const val = AGENT_PRESETS[agentPresetSelect.value];
+    if (val) maxAgentIterInput.value = val;
+  });
+
+  // Advanced inputs changed by user → switch preset to Custom
+  [maxPageCharsInput, toolResultLimitInput].forEach(input => {
+    input.addEventListener('input', () => { contextPresetSelect.value = 'custom'; });
+  });
+  maxAgentIterInput.addEventListener('input', () => { agentPresetSelect.value = 'custom'; });
 
   contextDismiss.addEventListener('click', () => {
     pageContext = null;
@@ -1005,6 +1154,35 @@ async function streamResponse() {
   scrollToBottom();
 }
 
+// ── Conversation pruning ───────────────────────────────────────────
+// After several iterations, old large tool results bloat the context window
+// without adding value (the model has already acted on them). This compresses
+// tool_result entries older than `keepRounds` complete tool-call cycles down
+// to a short stub, keeping only recent context intact.
+// Data already piped to Python is safe to prune — it lives in Python globals.
+function pruneOldToolResults(conv, keepRounds = 2, threshold = 3000) {
+  // Walk backwards to find the start of the Nth-most-recent tool-call round
+  let roundsFound = 0;
+  let boundaryIdx = 0;
+  for (let i = conv.length - 1; i >= 0; i--) {
+    if (conv[i].role === 'assistant' && conv[i].tool_calls) {
+      roundsFound++;
+      if (roundsFound >= keepRounds) {
+        boundaryIdx = i;
+        break;
+      }
+    }
+  }
+  // Compress large tool results before the boundary in-place
+  for (let i = 0; i < boundaryIdx; i++) {
+    const msg = conv[i];
+    if (msg.role === 'tool' && typeof msg.content === 'string' && msg.content.length > threshold) {
+      const preview = msg.content.slice(0, 200);
+      msg.content = `${preview}\n[...pruned ${msg.content.length - 200} chars — already processed]`;
+    }
+  }
+}
+
 // ── Agentic loop (with tools) ──────────────────────────────────────
 async function runAgentLoop() {
   isStreaming = true;
@@ -1017,9 +1195,13 @@ async function runAgentLoop() {
     activeTabId = tab?.id ?? null;
   } catch (_) { }
 
-  const MAX_ITER = 10;
+  const MAX_ITER = settings.maxAgentIter || DEFAULT_SETTINGS.maxAgentIter;
+  const callSignatures = new Map(); // tool+args → call count, for loop detection
+  let loopDetected = false;
+  let gotFinalMessage = false;
 
   for (let i = 0; i < MAX_ITER; i++) {
+    pruneOldToolResults(conversation);
     const apiMessages = [
       { role: 'system', content: buildAgentSystemPrompt() },
       ...conversation,
@@ -1029,6 +1211,7 @@ async function runAgentLoop() {
 
     if (result.type === 'error') {
       showError(`Agent error: ${result.message}`);
+      gotFinalMessage = true;
       break;
     }
 
@@ -1036,6 +1219,7 @@ async function runAgentLoop() {
       conversation.push({ role: 'assistant', content: result.content });
       addActionButtons(result.container, result.content || '');
       await saveCurrentChat();
+      gotFinalMessage = true;
       break;
     }
 
@@ -1047,6 +1231,15 @@ async function runAgentLoop() {
         ...tc,
         id: tc.id || `call_${Date.now()}_${idx}`,
       }));
+
+      // Loop detection: same tool + same args called 3+ times = stuck
+      for (const tc of toolCalls) {
+        const sig = `${tc.function.name}::${tc.function.arguments}`;
+        const count = (callSignatures.get(sig) || 0) + 1;
+        callSignatures.set(sig, count);
+        if (count >= 3) { loopDetected = true; break; }
+      }
+      if (loopDetected) break;
 
       conversation.push({
         role: 'assistant',
@@ -1194,7 +1387,7 @@ async function runAgentLoop() {
           scrollToBottom();
         }
 
-        const TOOL_RESULT_LIMIT = 3000; // chars stored in conversation to avoid context overflow
+        const TOOL_RESULT_LIMIT = settings.toolResultLimit || DEFAULT_SETTINGS.toolResultLimit;
         const rawContent = (toolResult && toolResult.error)
           ? `Error: ${toolResult.error}`
           : typeof toolResult === 'string'
@@ -1226,6 +1419,31 @@ async function runAgentLoop() {
     }
   }
 
+  // Option C+D: if the loop ended without a final message, force one
+  if (!gotFinalMessage) {
+    const forceReason = loopDetected
+      ? 'You appear to be repeating the same tool calls. Stop using tools and'
+      : 'You have reached the step limit. Stop using tools and';
+    const forcePrompt = `${forceReason} provide your complete final answer based on everything gathered so far.`;
+    const forceMessages = [
+      { role: 'system', content: buildAgentSystemPrompt() },
+      ...conversation,
+      { role: 'user', content: forcePrompt },
+    ];
+
+    const finalResult = await doStreamChat(forceMessages, []); // no tools = forced text response
+    if (finalResult.type === 'message' && finalResult.content) {
+      conversation.push({ role: 'user', content: forcePrompt });
+      conversation.push({ role: 'assistant', content: finalResult.content });
+      addActionButtons(finalResult.container, finalResult.content || '');
+      await saveCurrentChat();
+    } else {
+      showError(loopDetected
+        ? 'Agent stopped: repeated identical tool calls detected. Could not generate a final response.'
+        : `Agent stopped: reached ${MAX_ITER}-step limit. Could not generate a final response.`);
+    }
+  }
+
   isStreaming = false;
   setStatus(currentModel ? 'connected' : 'error');
   updateSendBtn();
@@ -1240,42 +1458,56 @@ You have access to browser tools. Use them proactively to complete tasks.
 **Data pipeline rule — read this first:**
 Never load raw data into the conversation to process it. Use tools as a pipeline: data flows from the page directly into Python, and only the final result (counts, summaries, file output) enters the conversation. Think like a Unix shell: querySelectorAll | python filter.py > output.csv
 
-**HTML Exploration & Extraction:**
-1. dom_outline(selector?, depth?) — Structural map of the page. Start here to understand layout.
+**Page Intelligence — start every page task here:**
+- scan_page(query?) — Reconnaissance tool: returns page type, all sections/headings with indices and sizes, tables with column names, forms, and link count. Pass a query to get matching passages too. Always call this FIRST before reading any page — one call maps the whole page at low token cost.
+- read_section(index) — Fetch a specific section by index from scan_page.
+- read_table(index, filter?) — Fetch a specific table by index from scan_page. Optionally filter rows by keyword.
+- search_page(query, context_lines?) — Text search across the page; returns matching passages with surrounding context.
+
+**HTML Exploration & Extraction (primary pipeline for any substantial data):**
+1. dom_outline(selector?, depth?) — Structural skeleton of the page or a subtree. Use for DOM analysis when scan_page is not granular enough.
 2. query_dom(selector, limit=30) — Explore/count elements only. Max 30 results. Do NOT use for datasets.
-3. pipe_dom_to_python(selector, code, limit?) — PIPELINE TOOL: feeds querySelectorAll results directly into Python as JSON (data never enters conversation). Use for any extraction, filtering, transformation on DOM elements. In Python, start with: import json; items = json.loads(data). Each item has: tag, href, text, id, classes, ariaLabel.
-4. run_python_on_html(code, selector?) — Fetch cleaned page HTML into Python. Use for full-document parsing with BeautifulSoup when structure matters.
+3. pipe_dom_to_python(selector, code, limit?) — PIPELINE: feeds querySelectorAll results directly into Python as JSON (data never enters conversation). Use for any extraction, filtering, or transformation on DOM elements. In Python: import json; items = json.loads(data). Each item has: tag, href, text, id, classes, ariaLabel.
+4. run_python_on_html(code, selector?) — PIPELINE: fetch the live rendered DOM, cleaned and passed into Python as the "data" variable. The primary tool for full-page extraction. Uses the real browser session — works on login-gated and JS-rendered pages. Supports up to 1MB; use selector to target a subtree on large pages.
 
 **Page Interaction:**
-- read_current_page — Read the active tab's text content
 - take_screenshot() — Capture a screenshot of the current tab for visual analysis (vision models only)
-- fetch_url(url) — Fetch text from any URL without navigating away
 - click_element(selector) — Click a DOM element by CSS selector
 - fill_form(selector, value) — Type into an input field
 - scroll_page(direction, amount?) — Scroll the page
+- read_current_page — Read the active tab's plain text (small pages only; prefer scan_page + run_python_on_html for extraction tasks)
 
 **Navigation:**
-- navigate_to(url) — Navigate the current tab to a URL
-- open_new_tab(url) — Open a URL in a new tab
+- navigate_to(url) — Navigate the current tab to a URL and return its content. For multi-page extraction, use navigate_to then run_python_on_html — this uses the real browser session, preserving cookies and JS rendering. Do NOT use fetch_url for pages that require login or dynamic rendering.
+- open_new_tab(url) — Open a URL in a new tab without leaving the current page
 - list_open_tabs() — List all open tabs with IDs, titles, URLs
 - switch_to_tab(tabId) — Switch to a specific tab
 
 **Search & Fetch:**
 - web_search(query) — Search DuckDuckGo, returns titles/URLs/snippets
-- save_file(content, filename, mimetype?) — Save generated text (CSV, JSON, etc.) directly as a file. Pass content as a plain string — no encoding needed. Use this for any agent-generated output.
+- fetch_url(url) — Raw HTTP fetch of a URL (no browser session, no JS rendering). Use only for public APIs, plain-text files, or pages that do not require login or JavaScript.
 - download_file(url, filename?) — Download a file from a URL to the user's downloads folder
 
 **Scripting:**
 - run_javascript(code) — Execute JS on the current page and return the result
 - install_python_package(package) — Install a PyPI package into the Python session (e.g. "beautifulsoup4", "pandas"). Persists for the session.
-- run_python(code, data?, save_as?, mimetype?) — Execute Python. Python globals persist across calls. Pass save_as="file.csv" to auto-save printed output as a download (no extra save_file call needed).
-- pipe_dom_to_python(selector, code, limit?, save_as?, mimetype?) — Pipeline: DOM elements → Python. Pass save_as="file.csv" to auto-save printed output as a download in one step.
-- run_python_on_html(code, selector?) — Pipeline: page HTML → Python. Use for full-document parsing.
-- save_file(content, filename, mimetype?) — Save a plain-text string directly as a download.
+- run_python(code, data?, save_as?, mimetype?) — Execute Python. Python globals persist across calls. Pass save_as="file.csv" to auto-save printed output as a download.
+- pipe_dom_to_python(selector, code, limit?, save_as?, mimetype?) — Pipeline: DOM elements into Python.
+- run_python_on_html(code, selector?) — Pipeline: live page HTML into Python.
+
+**llm_query — recursive LLM calls from inside Python:**
+Use these async functions inside any run_python call to process data too large for a single context window.
+- await llm_query(text, question) — Send a chunk of text to the LLM with a question. Runs a fresh sub-call with no conversation history. Returns the answer as a string.
+- await async_llm_query(chunks, question) — Same as llm_query but takes a list of text chunks and queries them all in parallel. Returns a list of answer strings.
+Example pattern for large documents:
+  pages = [page1_text, page2_text, page3_text]
+  answers = await async_llm_query(pages, "Extract all product names and prices as CSV")
+  combined = "\\n".join(answers)
+  print(combined)
 
 **Saving Python output — three patterns (pick one):**
-1. BEST: Pass save_as="output.csv" directly to pipe_dom_to_python or run_python. Python prints the content, the file is saved automatically.
-2. MANUAL: In a run_python call, print() the final content. Then call save_file(content=<the stdout text from the tool result>, filename="output.csv"). Only use stdout — Python globals cannot be read outside Python.
+1. BEST: Pass save_as="output.csv" directly to pipe_dom_to_python or run_python. Python prints the content and the file is saved automatically.
+2. MANUAL: In a run_python call, print() the final content. Then call save_file(content=<stdout from tool result>, filename="output.csv"). Only use stdout — Python globals are not accessible outside Python.
 3. CLIPBOARD: Call export_to_clipboard(text) if the user only needs to paste the result.
 
 IMPORTANT Python recovery rule: If run_python or run_python_on_html returns a ModuleNotFoundError, immediately call install_python_package with the correct PyPI name, then retry.
@@ -1287,9 +1519,10 @@ IMPORTANT Python recovery rule: If run_python or run_python_on_html returns a Mo
 
 **Output:**
 - export_to_clipboard(text) — Copy text to the clipboard
+- save_file(content, filename, mimetype?) — Save generated text (CSV, JSON, markdown, etc.) directly as a file download.
 - open_in_sidebar(html, title?) — Render HTML content inside this sidebar
 
-Think step by step. Gather information with tools before answering. After enough information, provide a complete response.`;
+Think step by step. For any task involving page content, start with scan_page. For extraction, use run_python_on_html or pipe_dom_to_python so data flows into Python rather than the conversation. For large multi-page tasks, navigate_to each page then run_python_on_html — and use llm_query inside Python to process chunks that exceed context. After enough information, provide a complete response.`;
 }
 
 function parseArgs(argsStr) {
