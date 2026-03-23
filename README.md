@@ -32,9 +32,22 @@ A Claude-for-Chrome style browser sidebar that connects to your local [LM Studio
 | `navigate_to(url)` | Navigates the browser to a URL and returns the page content |
 | `run_javascript(code)` | Executes JS on the current page and returns the result |
 | `get_links(filter?)` | Gets all hyperlinks from the current page |
+| `run_python(code)` | Runs sandboxed Python code locally via Pyodide |
+| `run_python_on_html(..)` | Runs JS querySelectorAll and passes HTML directly to Python |
+| `pipe_dom_to_python()` | Unix-pipe style tool: feeds matching DOM elements into Python |
+| `install_python_package`| Installs packages (e.g., `pandas`, `beautifulsoup4`) via micropip |
 
 - Each tool call is shown inline as a collapsible card with its result
 - The loop runs up to 10 iterations; the model stops when it has enough information to answer
+
+### 🐍 Advanced Python Capabilities
+
+Sidekick features a full in-browser Python runtime (via Pyodide) that the agent can invoke autonomously. All execution happens securely on your machine:
+
+- **Sandboxed Execution**: Run complex data processing, regex, and computation securely. Output can be saved directly locally using the `save_as` parameter.
+- **Data Analysis & Web Scraping**: The agent can use `pipe_dom_to_python` to extract structured DOM data and manipulate it natively in Python.
+- **Third-Party Libraries**: The agent can call `install_python_package` to dynamically pull in analysis tools like `pandas`, `numpy`, or `beautifulsoup4`.
+- **LLM Callbacks within Python**: Python code run by the agent has access to `await llm_query(text, question)` and `await async_llm_query(chunks)`. This enables the agent to orchestrate map-reduce workflows that run multiple LLM sub-queries in parallel (e.g., "pipe all comments to Python, then ask the LLM to classify each one concurrently").
 
 ### Configuration
 - **API URL**, **model**, **temperature**, **max tokens**, **system prompt** — all saved to `chrome.storage.sync`
@@ -52,10 +65,8 @@ A Claude-for-Chrome style browser sidebar that connects to your local [LM Studio
 4. Default URL: `http://localhost:1234/v1`
 
 **For agent mode**, load a model with function-calling / tool-use support. Good options:
-- Qwen 2.5 (any size)
-- Llama 3.1 / 3.2
-- Mistral Nemo
-- Hermes 2 / 3
+- Qwen 3.5 (any size)
+- OSS 20B
 
 ### 2. Load the extension
 
